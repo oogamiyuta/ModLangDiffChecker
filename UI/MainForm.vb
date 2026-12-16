@@ -54,7 +54,7 @@ Public Class MainForm
 
         _cmbFilter.DropDownStyle = ComboBoxStyle.DropDownList
         _cmbFilter.Items.AddRange(New Object() {
-            "すべて", "追加", "変更", "削除", "変更なし", "要確認のみ"})
+            "すべて", "追加", "変更", "削除", "変更なし", "要確認のみ", "プレースホルダ警告のみ"})
         _cmbFilter.SelectedIndex = 0
         AddHandler _cmbFilter.SelectedIndexChanged, Sub() RefreshGrid()
         bar.Controls.Add(New Label With {.Text = "表示:", .AutoSize = True,
@@ -109,7 +109,7 @@ Public Class MainForm
             .Dock = DockStyle.Bottom, .Height = 22,
             .Padding = New Padding(10, 3, 0, 0),
             .Text = If(Edition.IsPro, "",
-                       "有料版では差分の自動翻訳連携・翻訳キャッシュ・リソースパック一括生成・フォルダ一括比較が使えます。")}
+                       "有料版では自動翻訳連携・翻訳キャッシュ・リソースパック生成・フォルダ一括比較・雛形生成・Excel向けCSV・要再翻訳抽出が使えます。")}
 
         Controls.Add(_grid)
         Controls.Add(_txtLog)
@@ -132,15 +132,69 @@ Public Class MainForm
 
     Private Sub BrowseFile(box As TextBox)
         Using dlg As New OpenFileDialog With {
-            .Filter = "言語ファイル(*.json;*.lang)|*.json;*.lang|すべてのファイル(*.*)|*.*"}
-            If dlg.ShowDialog(Me) = DialogResult.OK Then box.Text = dlg.FileName
+            .Filter = "言語ファイル/MODアーカイブ(*.json;*.lang;*.jar;*.zip)|*.json;*.lang;*.jar;*.zip|" &
+                      "言語ファイル(*.json;*.lang)|*.json;*.lang|すべてのファイル(*.*)|*.*"}
+            If dlg.ShowDialog(Me) <> DialogResult.OK Then Return
+            box.Text = ResolveArchiveSelection(dlg.FileName)
         End Using
     End Sub
 
+    ''' <summary>JAR/ZIPなら内部langを選ばせ、「アーカイブ|エントリ」指定にする。</summary>
+    Private Function ResolveArchiveSelection(path As String) As String
+        If Not ArchiveLangLoader.IsArchiveFile(path) Then Return path
+        Try
+            Dim entries = ArchiveLangLoader.ListLangEntries(path)
+            If entries.Count = 0 Then
+                MessageBox.Show("アーカイブ内にlangファイル(assets/*/lang/*.json等)が見つかりませんでした。",
+                                "確認", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                Return path
+            End If
+            If entries.Count = 1 Then
+                Return ArchiveLangLoader.MakeSpec(path, entries(0))
+            End If
+            Dim chosen = ChooseArchiveEntry(entries)
+            If chosen = "" Then Return path
+            Return ArchiveLangLoader.MakeSpec(path, chosen)
+        Catch ex As Exception
+            MessageBox.Show($"アーカイブを読み込めませんでした。{vbLf}{ex.Message}",
+                            "エラー", MessageBoxButtons.OK, MessageBoxIcon.Error)
+            Return path
+        End Try
+    End Function
+
+    Private Function ChooseArchiveEntry(entries As List(Of String)) As String
+        Using dlg As New Form With {
+            .Text = "アーカイブ内のlangファイルを選択", .Width = 560, .Height = 360,
+            .StartPosition = FormStartPosition.CenterParent}
+            Dim list As New ListBox With {.Dock = DockStyle.Fill}
+            For Each entry In entries
+                list.Items.Add(entry)
+            Next
+            list.SelectedIndex = 0
+            Dim bar As New FlowLayoutPanel With {
+                .Dock = DockStyle.Bottom, .Height = 44, .Padding = New Padding(8)}
+            Dim btnOk As New Button With {.Text = "選択", .AutoSize = True,
+                                          .DialogResult = DialogResult.OK}
+            Dim btnCancel As New Button With {.Text = "キャンセル", .AutoSize = True,
+                                              .DialogResult = DialogResult.Cancel}
+            bar.Controls.Add(btnOk)
+            bar.Controls.Add(btnCancel)
+            dlg.Controls.Add(list)
+            dlg.Controls.Add(bar)
+            dlg.AcceptButton = btnOk
+            dlg.CancelButton = btnCancel
+            AddHandler list.DoubleClick, Sub() dlg.DialogResult = DialogResult.OK
+            If dlg.ShowDialog(Me) = DialogResult.OK AndAlso list.SelectedItem IsNot Nothing Then
+                Return CStr(list.SelectedItem)
+            End If
+            Return ""
+        End Using
+    End Function
+
     Private Sub RunCompare()
         Try
-            If Not File.Exists(_txtOldSource.Text.Trim()) OrElse
-               Not File.Exists(_txtNewSource.Text.Trim()) Then
+            If Not ArchiveLangLoader.ExistsSpec(_txtOldSource.Text.Trim()) OrElse
+               Not ArchiveLangLoader.ExistsSpec(_txtNewSource.Text.Trim()) Then
                 MessageBox.Show("旧原文と新原文のファイルを選んでください。",
                                 "確認", MessageBoxButtons.OK, MessageBoxIcon.Information)
                 Return
@@ -157,10 +211,12 @@ Public Class MainForm
                 If(oldTrans?.Entries, Nothing),
                 If(_chkFillEnglish.Checked, AddedFillMode.English, AddedFillMode.Empty))
 
+            Dim placeholderWarnings = PlaceholderCheck.Annotate(_result)
             _lblSummary.Text =
                 $"追加 {_result.AddedCount}件 / 変更 {_result.ChangedCount}件 / " &
                 $"削除 {_result.RemovedCount}件 / 変更なし {_result.UnchangedCount}件 / " &
-                $"要確認 {_result.NeedsReviewCount}件"
+                $"要確認 {_result.NeedsReviewCount}件 / " &
+                $"プレースホルダ警告 {placeholderWarnings}件"
             Log($"比較完了: 旧原文{oldSrc.Entries.Count}キー、新原文{newSrc.Entries.Count}キー" &
                 If(oldTrans Is Nothing, "、既訳なし", $"、既訳{oldTrans.Entries.Count}キー"))
             For Each w In oldSrc.Warnings.Concat(newSrc.Warnings).
@@ -181,7 +237,10 @@ Public Class MainForm
         Dim filter = CStr(_cmbFilter.SelectedItem)
         For Each item In _result.Items
             If filter = "要確認のみ" AndAlso Not item.Note.Contains("要確認") Then Continue For
+            If filter = "プレースホルダ警告のみ" AndAlso
+               item.PlaceholderWarning = "" Then Continue For
             If filter <> "すべて" AndAlso filter <> "要確認のみ" AndAlso
+               filter <> "プレースホルダ警告のみ" AndAlso
                item.KindLabel <> filter Then Continue For
             Dim rowIndex = _grid.Rows.Add(item.KindLabel, item.Key, item.OldSource,
                                           item.NewSource, item.OldTranslation,
