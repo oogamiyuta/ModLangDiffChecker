@@ -32,6 +32,7 @@ Public Class DiffItem
     Public Property HasOldTranslation As Boolean
     Public Property ResultTranslation As String = ""
     Public Property Note As String = ""
+    Public Property PlaceholderWarning As String = ""
 
     Public ReadOnly Property KindLabel As String
         Get

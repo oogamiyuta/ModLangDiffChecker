@@ -9,8 +9,17 @@ Imports System.Text.Json
 ''' </summary>
 Public Module LangFileIO
 
-    ''' <summary>拡張子で形式を判定して読み込む(.json / .lang)。</summary>
+    ''' <summary>
+    ''' 拡張子で形式を判定して読み込む(.json / .lang)。
+    ''' MODのJAR/ZIP(.jar / .zip、「アーカイブ|内部エントリ」指定含む)は
+    ''' 展開せず内部のlangファイルを直接読み込む。
+    ''' </summary>
     Public Function Load(path As String) As LangFileData
+        Dim archivePath As String = Nothing, entryName As String = Nothing
+        ArchiveLangLoader.SplitSpec(path, archivePath, entryName)
+        If ArchiveLangLoader.IsArchiveFile(archivePath) Then
+            Return ArchiveLangLoader.Load(path)
+        End If
         Dim text = File.ReadAllText(path, Encoding.UTF8)
         Dim ext = System.IO.Path.GetExtension(path).ToLowerInvariant()
         Dim data As LangFileData

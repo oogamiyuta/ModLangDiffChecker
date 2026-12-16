@@ -1,4 +1,5 @@
 Imports System.IO
+Imports System.IO.Compression
 Imports System.Text
 
 ''' <summary>
@@ -212,6 +213,89 @@ Public Module SelfTestRunner
         LangFileIO.Save(merged, Path.Combine(outputDir, "sample_merged_ja_jp.json"))
         Check("サンプルファイル生成",
               File.Exists(Path.Combine(outputDir, "sample_merged_ja_jp.json")))
+
+
+        ' --- プレースホルダ・装飾コードの不整合警告(拡張) ---
+        Check("位置指定なしは順序違いも警告",
+              PlaceholderCheck.Compare("%sに%d個", "%d個を%sへ") <> "")
+        Check("位置指定ありは並び替え可",
+              PlaceholderCheck.Compare("%1$sに%2$d個", "%2$d個を%1$sへ") = "")
+        Check("小数書式と名前付きプレースホルダ",
+              PlaceholderCheck.Compare("%.2f {name}", "{name}は%.2f") = "" AndAlso
+              PlaceholderCheck.Compare("%.2f", "%s") <> "")
+        Check("不正な装飾コードを警告",
+              PlaceholderCheck.Compare("§a表示", "§z表示") <> "" AndAlso
+              PlaceholderCheck.Compare("表示", "表示§") <> "")
+        Check("装飾コード不足を警告(大文字は同一視)",
+              PlaceholderCheck.Compare("§A§l表示", "§a表示") <> "" AndAlso
+              PlaceholderCheck.Compare("§A表示", "§a表示") = "")
+        Check("解釈できない%を警告",
+              PlaceholderCheck.Compare("100%%", "100%") <> "")
+        Dim annotateResult = DiffEngine.Compare(
+            New Dictionary(Of String, String) From {{"k", "Give %s"}},
+            New Dictionary(Of String, String) From {{"k", "Give %s"}},
+            New Dictionary(Of String, String) From {{"k", "渡す"}},
+            AddedFillMode.Empty)
+        Dim annotated = PlaceholderCheck.Annotate(annotateResult)
+        Dim annotatedAgain = PlaceholderCheck.Annotate(annotateResult)
+        Check("警告を備考へ付与し再実行で重複しない",
+              annotated = 1 AndAlso annotatedAgain = 1 AndAlso
+              annotateResult.Items(0).PlaceholderWarning <> "" AndAlso
+              annotateResult.Items(0).Note.Split(
+                  New String() {"プレースホルダ警告"}, StringSplitOptions.None).Length = 2)
+
+        ' --- JAR/ZIP直接読み込み ---
+        Dim jarPath = Path.Combine(outputDir, "sample-mod.jar")
+        Using archive = ZipFile.Open(jarPath, ZipArchiveMode.Create)
+            Dim enEntry = archive.CreateEntry("assets/fictional/lang/en_us.json")
+            Using writer As New StreamWriter(enEntry.Open(), New UTF8Encoding(False))
+                writer.Write("{""item.fictional.star_wand"": ""Star Wand""}")
+            End Using
+            Dim jaEntry = archive.CreateEntry("assets/fictional/lang/ja_jp.json")
+            Using writer As New StreamWriter(jaEntry.Open(), New UTF8Encoding(False))
+                writer.Write("{""item.fictional.star_wand"": ""星の杖""}")
+            End Using
+            Dim otherEntry = archive.CreateEntry("data/fictional/recipe.json")
+            Using writer As New StreamWriter(otherEntry.Open(), New UTF8Encoding(False))
+                writer.Write("{}")
+            End Using
+            Dim classEntry = archive.CreateEntry("com/fictional/Main.class")
+            Using writer As New StreamWriter(classEntry.Open(), New UTF8Encoding(False))
+                writer.Write("dummy")
+            End Using
+        End Using
+        Dim jarEntries = ArchiveLangLoader.ListLangEntries(jarPath)
+        Check("JAR内のlangエントリだけを列挙",
+              jarEntries.Count = 2 AndAlso
+              jarEntries.Contains("assets/fictional/lang/en_us.json"))
+        Dim fromJar = LangFileIO.Load(
+            ArchiveLangLoader.MakeSpec(jarPath, "assets/fictional/lang/ja_jp.json"))
+        Check("JAR内ja_jpを直接読み込む",
+              fromJar.Entries("item.fictional.star_wand") = "星の杖" AndAlso
+              fromJar.Warnings.Count >= 1)
+        Dim ambiguousThrew = False
+        Try
+            LangFileIO.Load(jarPath)
+        Catch ex As InvalidOperationException
+            ambiguousThrew = ex.Message.Contains("複数")
+        End Try
+        Check("候補複数のJARは推測せず候補提示で止まる", ambiguousThrew)
+        Check("アーカイブ指定の存在確認",
+              ArchiveLangLoader.ExistsSpec(
+                  ArchiveLangLoader.MakeSpec(jarPath, "assets/fictional/lang/en_us.json")) AndAlso
+              Not ArchiveLangLoader.ExistsSpec(
+                  Path.Combine(outputDir, "no-such.jar")))
+        Dim nonLangThrew = False
+        Try
+            ArchiveLangLoader.LoadEntry(jarPath, "data/fictional/recipe.json")
+        Catch ex As InvalidOperationException
+            nonLangThrew = True
+        End Try
+        Check("lang以外のエントリは読み込まない", nonLangThrew)
+        Check("langエントリ判定",
+              ArchiveLangLoader.IsLangEntry("assets/x/lang/en_us.lang") AndAlso
+              Not ArchiveLangLoader.IsLangEntry("assets/x/textures/a.json") AndAlso
+              Not ArchiveLangLoader.IsLangEntry("assets/x/lang/"))
 
         Check("エディション表示", Edition.Title.Contains(Edition.EditionName))
     End Sub
